@@ -150,6 +150,9 @@ jobs:
       - name: Install python packages for proton from ci_requirements.txt
         run: python3 -m pip install --upgrade -r ${{github.workspace}}/qpid-proton/python/ci_requirements.txt
 
+      - name: Apply router's Proton patch
+        run: git -C qpid-proton apply ../skupper-router/patches/proton/0001-tls-profile-settings.patch
+
       - name: qpid-proton cmake configure
         working-directory: ${{env.ProtonBuildDir}}
         run: >
@@ -569,6 +572,9 @@ jobs:
       - name: Zero ccache stats
         run: ccache -z
 
+      - name: Apply router's Proton patch
+        run: git -C qpid-proton apply ../skupper-router/patches/proton/0001-tls-profile-settings.patch
+
       - name: qpid-proton cmake configure
         working-directory: ${{env.ProtonBuildDir}}
         run: >
@@ -739,7 +745,7 @@ jobs:
       COLUMNS: 160
 
     steps:
-
+      - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.protonRepository }}
@@ -759,11 +765,10 @@ jobs:
 
       - name: Install qpid-proton
         run: |
+          git -C qpid-proton apply ../patches/proton/0001-tls-profile-settings.patch
           cmake -S qpid-proton -B qpid-proton -GNinja -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_BINDINGS=OFF -DBUILD_TOOLS=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DBUILD_TLS=ON
           cmake --build qpid-proton
           sudo cmake --install qpid-proton
-
-      - uses: actions/checkout@v4
 
       - name: Create Build and Install directories
         run: mkdir -p "${DispatchBuildDir}" "{InstallPrefix}"

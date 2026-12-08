@@ -193,6 +193,7 @@ qdr_connection_info_t *qdr_connection_info(bool             is_encrypted,
                                            const char      *host,
                                            const char      *tls_proto,
                                            const char      *tls_cipher,
+                                           const char      *tls_group,
                                            const char      *user,
                                            const char      *container,
                                            pn_data_t       *connection_properties,
@@ -233,6 +234,7 @@ qdr_connection_info_t *qdr_connection_info(bool             is_encrypted,
         connection_info->tls_ordinal = tls_ordinal;
         connection_info->tls_proto   = !!tls_proto ? strdup(tls_proto) : 0;
         connection_info->tls_cipher  = !!tls_cipher ? strdup(tls_cipher) : 0;
+        connection_info->tls_group   = tls_group ? strdup(tls_group) : 0;
     }
     sys_mutex_init(&connection_info->connection_info_lock);
     return connection_info;
@@ -252,27 +254,21 @@ void qdr_connection_info_set_local_socket(qdr_connection_info_t *info, const cha
 }
 
 
-void qdr_connection_info_set_tls(qdr_connection_info_t *conn_info, bool enabled, char *version, char *ciphers, int ssf)
+void qdr_connection_info_set_tls(qdr_connection_info_t *conn_info, char *version, char *ciphers, const char *group,
+                                 uint64_t ordinal, int ssf)
 {
-    //
-    // Lock using the connection_info_lock before setting the values on the
-    // connection_info. This same lock is being used in the agent_connection.c's qdr_connection_insert_column_CT
-    //
+    // Management queries read these fields under the same lock.
     sys_mutex_lock(&conn_info->connection_info_lock);
     free(conn_info->tls_cipher);
     free(conn_info->tls_proto);
-    conn_info->tls = enabled;
-    conn_info->is_encrypted = enabled;
-    if (enabled) {
-        conn_info->tls_proto  = version;
-        conn_info->tls_cipher = ciphers;
-        conn_info->tls_ssf    = ssf;
-    } else {
-        assert(!version && !ciphers);
-        conn_info->tls_cipher = 0;
-        conn_info->tls_proto  = 0;
-        conn_info->tls_ssf    = 0;
-    }
+    free(conn_info->tls_group);
+    conn_info->tls          = true;
+    conn_info->is_encrypted = true;
+    conn_info->tls_proto    = version;
+    conn_info->tls_cipher   = ciphers;
+    conn_info->tls_group    = group ? strdup(group) : 0;
+    conn_info->tls_ordinal  = ordinal;
+    conn_info->tls_ssf      = ssf;
     sys_mutex_unlock(&conn_info->connection_info_lock);
 }
 
@@ -285,6 +281,7 @@ static void qdr_connection_info_free(qdr_connection_info_t *ci)
     free(ci->local_socket);
     free(ci->tls_proto);
     free(ci->tls_cipher);
+    free(ci->tls_group);
     free(ci->user);
     free(ci->version);
     sys_mutex_free(&ci->connection_info_lock);

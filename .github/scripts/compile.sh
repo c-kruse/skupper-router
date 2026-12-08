@@ -135,7 +135,7 @@ do_patch () {
     fi
 }
 
-do_patch "patches/proton" "${PROTON_DIR}"
+do_patch "${SKUPPER_DIR}/patches/proton" "${PROTON_DIR}"
 
 # This is required to install the python packages that the system tests use.
 python3 -m pip install --upgrade -r "${SKUPPER_DIR}"/requirements-dev.txt
@@ -163,7 +163,7 @@ cmake -S "${SKUPPER_DIR}" -B "${SKUPPER_BUILD_DIR}" \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DProton_USE_STATIC_LIBS=ON \
   -DProton_DIR="${PROTON_BUILD_DIR}/install/lib64/cmake/Proton" \
-  -DENABLE_PROFILE_GUIDED_OPTIMIZATION=ON \
+  -DENABLE_PROFILE_GUIDED_OPTIMIZATION="${ENABLE_PROFILE_GUIDED_OPTIMIZATION:-ON}" \
   -DVERSION="${VERSION}" \
   -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build "${SKUPPER_BUILD_DIR}" --verbose

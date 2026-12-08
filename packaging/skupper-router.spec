@@ -35,7 +35,7 @@
 
 # This package builds and statically links against its own proton-c library
 # so we can use newest Proton features even before it is packaged for our distro
-%global proton_vendored_version 0.40.0
+%global proton_vendored_version 0.41.1
 %define proton_install_prefix %{_builddir}/qpid-proton-%{proton_vendored_version}/install
 
 %global python_minimum_version 3.9.0
@@ -61,6 +61,7 @@ Requires: libunwind >= %{libunwind_minimum_version}
 BuildRequires: gcc
 BuildRequires: gcc-c++
 BuildRequires: cmake
+BuildRequires: patch
 
 # skupper-router requirements
 BuildRequires: python3-devel >= %{python_minimum_version}
@@ -89,7 +90,7 @@ BuildRequires: cyrus-sasl-devel
 # skupper-router sources
 Source0: packit-placeholder-value.tar.gz
 # vendored qpid-proton
-Source1: https://downloads.apache.org/qpid/proton/%{proton_vendored_version}/qpid-proton-%{proton_vendored_version}.tar.gz
+Source1: https://github.com/apache/qpid-proton/archive/refs/tags/%{proton_vendored_version}.tar.gz#/qpid-proton-%{proton_vendored_version}.tar.gz
 
 %description
 A lightweight message router, written in C and built on Qpid Proton, that provides flexible and scalable interconnect backend for Skupper.io Level 7 Virtual Application Network.
@@ -101,6 +102,7 @@ A lightweight message router, written in C and built on Qpid Proton, that provid
 %build
 %set_build_flags
 cd %{_builddir}/qpid-proton-%{proton_vendored_version}
+patch -p1 < %{_builddir}/skupper-router-%{version}/patches/proton/0001-tls-profile-settings.patch
 %__cmake . -B "%{__cmake_builddir}" \
     -DBUILD_TOOLS=OFF \
     -DBUILD_EXAMPLES=OFF \

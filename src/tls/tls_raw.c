@@ -96,9 +96,21 @@ pn_tls_config_t *tls_private_allocate_raw_config(const char *ssl_profile_name, c
             }
         }
 
-        // Note: Proton Raw TLS does not support setting the protocol version!
+        if (profile->protocols && *profile->protocols &&
+            pn_tls_config_set_protocols(tls_config, profile->protocols)) {
+            qd_error(QD_ERROR_CONFIG, "Failed to configure TLS Protocols '%s' for sslProfile '%s'",
+                     profile->protocols, ssl_profile_name);
+            break;
+        }
 
-        if (!!profile->ciphers) {
+        if (((profile->min_protocol && *profile->min_protocol) || (profile->max_protocol && *profile->max_protocol)) &&
+            pn_tls_config_set_protocol_bounds(tls_config, profile->min_protocol, profile->max_protocol)) {
+            qd_error(QD_ERROR_CONFIG, "Invalid TLS protocol bounds (including inherited bounds) for sslProfile '%s'",
+                     ssl_profile_name);
+            break;
+        }
+
+        if (profile->ciphers && *profile->ciphers) {
             res = pn_tls_config_set_impl_ciphers(tls_config, profile->ciphers);
             if (res != 0) {
                 qd_error(QD_ERROR_CONFIG,
@@ -106,6 +118,26 @@ pn_tls_config_t *tls_private_allocate_raw_config(const char *ssl_profile_name, c
                          profile->ciphers, ssl_profile_name);
                 break;
             }
+        }
+
+        if (profile->tls13_cipher_suites && *profile->tls13_cipher_suites &&
+            pn_tls_config_set_impl_ciphersuites(tls_config, profile->tls13_cipher_suites)) {
+            qd_error(QD_ERROR_CONFIG, "Failed to configure TLS 1.3 cipher suites '%s' for sslProfile '%s'",
+                     profile->tls13_cipher_suites, ssl_profile_name);
+            break;
+        }
+
+        if (profile->groups && *profile->groups && pn_tls_config_set_impl_groups(tls_config, profile->groups)) {
+            qd_error(QD_ERROR_CONFIG, "Failed to configure TLS groups '%s' for sslProfile '%s'",
+                     profile->groups, ssl_profile_name);
+            break;
+        }
+
+        if (profile->signature_algorithms && *profile->signature_algorithms &&
+            pn_tls_config_set_impl_sigalgs(tls_config, profile->signature_algorithms)) {
+            qd_error(QD_ERROR_CONFIG, "Failed to configure TLS signatureAlgorithms '%s' for sslProfile '%s'",
+                     profile->signature_algorithms, ssl_profile_name);
+            break;
         }
 
         return tls_config;

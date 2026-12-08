@@ -43,7 +43,7 @@ NOTE: Skupper router only supports the Linux OS.
 
 To build skupper router on a yum-based Linux system, you need the following packages installed:
 
-- qpid-proton-c-devel
+- Qpid Proton 0.41.1 built with OpenSSL, raw TLS support (`-DBUILD_TLS=ON`), and `patches/proton/0001-tls-profile-settings.patch` applied to its source tree. The UBI 9 `Containerfile` applies the patch automatically.
 - python3-qpid-proton
 - cmake
 - make

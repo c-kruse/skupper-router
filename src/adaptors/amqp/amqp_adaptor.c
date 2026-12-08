@@ -1600,6 +1600,7 @@ static void AMQP_opened_handler(qd_router_t *router, qd_connection_t *conn, bool
                                                                  host,
                                                                  proto,
                                                                  cipher,
+                                                                 conn->ssl ? qd_tls_session_get_group(conn->ssl) : 0,
                                                                  (char*) user,
                                                                  container,
                                                                  props,

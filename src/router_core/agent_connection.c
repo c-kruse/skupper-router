@@ -53,6 +53,7 @@
 #define QDR_CONNECTION_TLS_ORDINAL           26
 #define QDR_CONNECTION_GROUP_CORRELATOR      27
 #define QDR_CONNECTION_GROUP_ORDINAL         28
+#define QDR_CONNECTION_TLS_GROUP             29
 
 
 const char * const QDR_CONNECTION_DIR_IN  = "in";
@@ -105,6 +106,7 @@ const char *qdr_connection_columns[] =
      "tlsOrdinal",
      "groupCorrelationId",
      "groupOrdinal",
+     "sslGroup",
      0};
 
 const char *CONNECTION_TYPE = "io.skupper.router.connection";
@@ -233,6 +235,13 @@ static void qdr_connection_insert_column_CT(qdr_core_t *core, qdr_connection_t *
 
     case QDR_CONNECTION_TLSSSF:
         qd_compose_insert_long(body, conn->connection_info->tls_ssf);
+        break;
+
+    case QDR_CONNECTION_TLS_GROUP:
+        if (conn->connection_info->tls_group)
+            qd_compose_insert_string(body, conn->connection_info->tls_group);
+        else
+            qd_compose_insert_null(body);
         break;
 
     case QDR_CONNECTION_TYPE:
@@ -747,4 +756,3 @@ void qdra_connection_update_CT(qdr_core_t      *core,
     //
     qdr_agent_enqueue_response_CT(core, query);
 }
-

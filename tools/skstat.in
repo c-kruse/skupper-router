@@ -121,6 +121,9 @@ class BusManager:
             return "no-security"
         if conn.sasl == "GSSAPI":
             return "Kerberos"
+        group = getattr(conn, "sslGroup", None)
+        if group:
+            return "%s(%s,%s)" % (conn.sslProto, conn.sslCipher, group)
         return "%s(%s)" % (conn.sslProto, conn.sslCipher)
 
     def noTrailingSlash(self, text):

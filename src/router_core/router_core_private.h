@@ -659,6 +659,7 @@ struct qdr_connection_info_t {
     char                  *local_socket;
     char                  *tls_proto;
     char                  *tls_cipher;
+    char                  *tls_group;
     char                  *user;
     bool                   is_authenticated;
     bool                   is_encrypted;

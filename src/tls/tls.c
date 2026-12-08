@@ -626,6 +626,11 @@ char *qd_tls_session_get_protocol_ciphers(const qd_tls_session_t *tls_session)
 }
 
 
+const char *qd_tls_session_get_group(const qd_tls_session_t *session)
+{
+    return session->pn_raw ? pn_tls_get_group_name(session->pn_raw) : pn_ssl_get_group_name(session->pn_amqp);
+}
+
 int qd_tls_session_get_ssf(const qd_tls_session_t *tls_session)
 {
     if (tls_session->pn_raw) {
@@ -655,7 +660,12 @@ qd_ssl2_profile_t *qd_tls_read_ssl_profile(const char *ssl_profile_name, qd_ssl2
     }
 
     profile->ciphers                = CHECKED_STRDUP(tls_context->profile.ciphers);
+    profile->tls13_cipher_suites    = CHECKED_STRDUP(tls_context->profile.tls13_cipher_suites);
     profile->protocols              = CHECKED_STRDUP(tls_context->profile.protocols);
+    profile->min_protocol           = CHECKED_STRDUP(tls_context->profile.min_protocol);
+    profile->max_protocol           = CHECKED_STRDUP(tls_context->profile.max_protocol);
+    profile->groups                 = CHECKED_STRDUP(tls_context->profile.groups);
+    profile->signature_algorithms   = CHECKED_STRDUP(tls_context->profile.signature_algorithms);
     profile->password               = CHECKED_STRDUP(tls_context->profile.password);
     profile->uid_format             = CHECKED_STRDUP(tls_context->profile.uid_format);
     profile->certificate_file       = CHECKED_STRDUP(tls_context->profile.certificate_file);
@@ -671,17 +681,8 @@ qd_ssl2_profile_t *qd_tls_read_ssl_profile(const char *ssl_profile_name, qd_ssl2
 
 void qd_tls_cleanup_ssl_profile(qd_ssl2_profile_t *profile)
 {
-    if (profile) {
-        free(profile->ciphers);
-        free(profile->protocols);
-        free(profile->trusted_certificate_db);
-        free(profile->certificate_file);
-        free(profile->private_key_file);
-        free(profile->password);
-        free(profile->uid_format);
-        free(profile->uid_name_mapping_file);
-        ZERO(profile);
-    }
+    if (profile)
+        _cleanup_tls_profile(profile);
 }
 
 
@@ -700,7 +701,22 @@ static qd_error_t _read_tls_profile(qd_entity_t *entity, qd_ssl2_profile_t *prof
 
     profile->ciphers                = qd_entity_opt_string(entity, "ciphers", 0);
     if (qd_error_code()) goto error;
+    profile->tls13_cipher_suites    = qd_entity_opt_string(entity, "tls13CipherSuites", 0);
+    if (qd_error_code()) goto error;
     profile->protocols              = qd_entity_opt_string(entity, "protocols", 0);
+    if (qd_error_code()) goto error;
+    profile->min_protocol           = qd_entity_opt_string(entity, "minProtocol", 0);
+    if (qd_error_code()) goto error;
+    profile->max_protocol           = qd_entity_opt_string(entity, "maxProtocol", 0);
+    if (qd_error_code()) goto error;
+    if (profile->protocols && *profile->protocols &&
+        ((profile->min_protocol && *profile->min_protocol) || (profile->max_protocol && *profile->max_protocol))) {
+        qd_error(QD_ERROR_CONFIG, "sslProfile '%s' cannot combine protocols with minProtocol or maxProtocol", name);
+        goto error;
+    }
+    profile->groups                 = qd_entity_opt_string(entity, "groups", 0);
+    if (qd_error_code()) goto error;
+    profile->signature_algorithms   = qd_entity_opt_string(entity, "signatureAlgorithms", 0);
     if (qd_error_code()) goto error;
     profile->trusted_certificate_db = qd_entity_opt_string(entity, "caCertFile", 0);
     if (qd_error_code()) goto error;
@@ -780,7 +796,12 @@ error:
 static void _cleanup_tls_profile(qd_ssl2_profile_t *profile)
 {
     free(profile->ciphers);
+    free(profile->tls13_cipher_suites);
     free(profile->protocols);
+    free(profile->min_protocol);
+    free(profile->max_protocol);
+    free(profile->groups);
+    free(profile->signature_algorithms);
     free(profile->trusted_certificate_db);
     free(profile->certificate_file);
     free(profile->private_key_file);

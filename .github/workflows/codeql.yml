@@ -58,6 +58,7 @@ jobs:
 
     - name: Install Proton
       run: |
+        git -C qpid-proton apply ../patches/proton/0001-tls-profile-settings.patch
         cmake -S qpid-proton -B qpid-proton/install -DBUILD_BINDINGS=c -DBUILD_TLS=ON -DBUILD_TOOLS=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF
         cmake --build qpid-proton/install
         sudo cmake --install qpid-proton/install

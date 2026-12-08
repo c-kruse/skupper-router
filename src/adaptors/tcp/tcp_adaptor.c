@@ -318,7 +318,15 @@ static pn_data_t *TL_conn_properties(void)
 }
 
 
-static qdr_connection_t *TL_open_core_connection(uint64_t conn_id, bool incoming, const char *host)
+static void set_core_connection_tls(qdr_connection_info_t *info, qd_tls_session_t *session)
+{
+    qdr_connection_info_set_tls(info, qd_tls_session_get_protocol_version(session),
+                                qd_tls_session_get_protocol_ciphers(session), qd_tls_session_get_group(session),
+                                qd_tls_session_get_ssl_profile_ordinal(session), qd_tls_session_get_ssf(session));
+}
+
+static qdr_connection_t *TL_open_core_connection(uint64_t conn_id, bool incoming, const char *host,
+                                                qd_tls_session_t *secured_session)
 {
     qdr_connection_t *conn;
 
@@ -335,6 +343,7 @@ static qdr_connection_t *TL_open_core_connection(uint64_t conn_id, bool incoming
                                                       host,
                                                       "",           // ssl_proto,
                                                       "",           // ssl_cipher,
+                                                      0,            // ssl_group,
                                                       "",           // user,
                                                       "TcpAdaptor", // container,
                                                       properties,   // connection_properties,
@@ -345,6 +354,9 @@ static qdr_connection_t *TL_open_core_connection(uint64_t conn_id, bool incoming
                                                       true,         // streaming links
                                                       false);       // connection trunking
     pn_data_free(properties);
+
+    if (secured_session)
+        set_core_connection_tls(info, secured_session);
 
     conn = qdr_connection_opened(tcp_context->core,
                                  tcp_context->pa,
@@ -404,7 +416,7 @@ static void TL_setup_connector(qd_tcp_connector_t *connector)
     // Set up a core connection to handle all of the links and deliveries for this connector
     //
     connector->conn_id   = qd_server_allocate_connection_id(tcp_context->server);
-    connector->core_conn = TL_open_core_connection(connector->conn_id, false, "egress-dispatch");
+    connector->core_conn = TL_open_core_connection(connector->conn_id, false, "egress-dispatch", 0);
     qdr_connection_set_context(connector->core_conn, connector);
     connector->connections_opened = 1;  // for legacy compatibility: it counted the egress-dispatch conn
 
@@ -972,7 +984,8 @@ static void link_setup_LSIDE_IO(qd_tcp_connection_t *conn)
     qdr_terminus_set_dynamic(source);
 
     qd_raw_conn_get_address_buf(conn->raw_conn, host, sizeof(host));
-    conn->core_conn = TL_open_core_connection(conn->conn_id, true, host);
+    // A TLS listener reaches link setup only after its handshake succeeds.
+    conn->core_conn = TL_open_core_connection(conn->conn_id, true, host, conn->tls_session);
     qdr_connection_set_context(conn->core_conn, conn);
     conn->inbound_link = qdr_link_first_attach(conn->core_conn, QD_INCOMING, qdr_terminus(0), target, "tcp.lside.in", 0, false, 0, &conn->inbound_link_id);
     qdr_link_set_context(conn->inbound_link, conn);
@@ -990,7 +1003,7 @@ static void link_setup_CSIDE_IO(qd_tcp_connection_t *conn, qdr_delivery_t *deliv
 
     assert(conn->common.parent->context_type == TL_CONNECTOR);
     const char *host = ((qd_tcp_connector_t *) conn->common.parent)->adaptor_config->host_port;
-    conn->core_conn  = TL_open_core_connection(conn->conn_id, false, host);
+    conn->core_conn  = TL_open_core_connection(conn->conn_id, false, host, 0);
     qdr_connection_set_context(conn->core_conn, conn);
 
     // use an anonymous inbound link in order to ensure credit arrives otherwise if the client has dropped the state machine will stall waiting for credit
@@ -1966,17 +1979,11 @@ static void on_tls_connection_secured(qd_tls_session_t *tls_session, void *user_
     assert(conn);
 
     qd_log(LOG_TCP_ADAPTOR, QD_LOG_DEBUG, "[C%"PRIu64"] TLS handshake succeeded!", conn->conn_id);
-    if (conn->core_conn && conn->core_conn->connection_info) {
-        char *p_version = qd_tls_session_get_protocol_version(conn->tls_session);
-        char *p_ciphers = qd_tls_session_get_protocol_ciphers(conn->tls_session);
-        qdr_connection_info_set_tls(conn->core_conn->connection_info, true, p_version, p_ciphers,
-                                    qd_tls_session_get_ssf(conn->tls_session));
-    }
-
-    // check if we need to propagate client ALPN to server
     if (conn->listener_side) {
         assert(!conn->alpn_protocol);
-        conn->alpn_protocol = qd_tls_session_get_alpn_protocol(conn->tls_session);
+        conn->alpn_protocol = qd_tls_session_get_alpn_protocol(tls_session);
+    } else if (conn->core_conn) {
+        set_core_connection_tls(conn->core_conn->connection_info, tls_session);
     }
 }
 

@@ -21,14 +21,20 @@
 Provides tests related with allowed TLS protocol version restrictions.
 """
 import os
+import shutil
+import socket
+import ssl
 import time
 import unittest
-from subprocess import Popen, PIPE
+from contextlib import closing
+from subprocess import Popen, PIPE, run
+from unittest.mock import patch
 
 import cproton
 from proton import SASL, Url, SSLDomain, SSLUnavailable, ConnectionException
 from proton import Message
 from proton.utils import BlockingConnection
+from skupper_router.management.error import ManagementError
 
 from system_test import TIMEOUT, TestCase, main_module, Qdrouterd, Process
 from system_test import unittest, retry, CONNECTION_TYPE, ROUTER_NODE_TYPE, ssl_file
@@ -38,6 +44,177 @@ from system_test import SERVER_CERTIFICATE, SERVER_PRIVATE_KEY, SERVER_PRIVATE_K
 from system_test import CLIENT2_CERTIFICATE, CLIENT2_PRIVATE_KEY, CLIENT2_PRIVATE_KEY_PASSWORD
 from system_test import SERVER2_CERTIFICATE, SERVER2_PRIVATE_KEY, SERVER2_PRIVATE_KEY_PASSWORD
 from system_test import AsyncTestSender, AsyncTestReceiver
+from system_test import TCP_LISTENER_TYPE, SERVER_PRIVATE_KEY_NO_PASS
+
+
+class TlsProfileAlgorithmsTest(TestCase):
+    cipher = 'TLS_AES_128_GCM_SHA256'
+
+    def setUp(self):
+        super().setUp()
+        if not ssl.HAS_TLSv1_3:
+            self.skipTest('TLS 1.3 is unavailable')
+
+    def start_router(self):
+        self.amqp_port, self.tcp_port, self.backend_port = [self.get_port() for _ in range(3)]
+        self.router = self.qdrouterd('tls-profile', Qdrouterd.Config([
+            ('router', {'id': 'tls-profile'}),
+            ('listener', {'port': self.get_port()}),
+            ('sslProfile', {'name': 'algorithms', 'caCertFile': CA_CERT, 'certFile': SERVER_CERTIFICATE,
+                            'privateKeyFile': SERVER_PRIVATE_KEY_NO_PASS, 'protocols': 'TLSv1.3',
+                            'tls13CipherSuites': self.cipher, 'groups': 'X25519',
+                            'signatureAlgorithms': 'rsa_pss_rsae_sha256'}),
+            ('listener', {'port': self.amqp_port, 'sslProfile': 'algorithms', 'requireSsl': 'yes'}),
+            ('tcpListener', {'name': 'tls-in', 'host': '127.0.0.1', 'port': self.tcp_port,
+                             'address': 'echo', 'sslProfile': 'algorithms'}),
+            ('tcpConnector', {'host': '127.0.0.1', 'port': self.backend_port, 'verifyHostname': 'no',
+                              'address': 'echo', 'sslProfile': 'algorithms'}),
+        ]))
+        self.assertTrue(retry(lambda: self.router.management.read(
+            type=TCP_LISTENER_TYPE, name='tls-in')['operStatus'] == 'up'))
+
+    def connections(self, protocol):
+        return [c for c in self.router.management.query(type=CONNECTION_TYPE).get_dicts()
+                if c['protocol'] == protocol and c['ssl']]
+
+    def test_amqp_update_keeps_existing_session(self):
+        self.start_router()
+        domain = SSLDomain(SSLDomain.MODE_CLIENT)
+        domain.set_trusted_ca_db(CA_CERT)
+        domain.set_peer_authentication(SSLDomain.VERIFY_PEER_NAME)
+        url = f'amqps://localhost:{self.amqp_port}'
+        with closing(BlockingConnection(url, ssl_domain=domain, timeout=TIMEOUT)):
+            before, = self.connections('amqp')
+            self.assertEqual(('TLSv1.3', self.cipher, 'x25519'),
+                             (before['sslProto'], before['sslCipher'], before['sslGroup'].lower()))
+            new_cipher = 'TLS_AES_256_GCM_SHA384'
+            self.router.management.update({'groups': 'secp384r1', 'signatureAlgorithms': 'rsa_pss_rsae_sha384',
+                                           'tls13CipherSuites': new_cipher},
+                                          type=SSL_PROFILE_TYPE, name='algorithms')
+            with closing(BlockingConnection(url, ssl_domain=domain, timeout=TIMEOUT)):
+                rows = {c['identity']: c for c in self.connections('amqp')}
+                old = rows.pop(before['identity'])
+                self.assertEqual(('x25519', self.cipher), (old['sslGroup'].lower(), old['sslCipher']))
+                self.assertEqual(1, len(rows))
+                new = next(iter(rows.values()))
+                self.assertIn(new['sslGroup'].lower(), ('secp384r1', 'p-384'))
+                self.assertEqual(new_cipher, new['sslCipher'])
+
+    def test_amqp_connector_restricts_group(self):
+        self.start_router()
+        self.router.management.update({'groups': 'X25519:secp384r1'}, type=SSL_PROFILE_TYPE, name='algorithms')
+        connector = self.qdrouterd('tls-connector', Qdrouterd.Config([
+            ('router', {'id': 'tls-connector'}),
+            ('listener', {'port': self.get_port()}),
+            ('sslProfile', {'name': 'out', 'caCertFile': CA_CERT, 'groups': 'secp384r1',
+                            'protocols': 'TLSv1.3', 'tls13CipherSuites': self.cipher,
+                            'signatureAlgorithms': 'rsa_pss_rsae_sha256'}),
+            ('connector', {'host': 'localhost', 'port': self.amqp_port, 'sslProfile': 'out'}),
+        ]))
+
+        def outgoing_tls():
+            return [c for c in connector.management.query(type=CONNECTION_TYPE).get_dicts()
+                    if c['dir'] == 'out' and c['ssl']]
+
+        row, = retry(outgoing_tls) or []
+        self.assertEqual(('TLSv1.3', self.cipher), (row['sslProto'], row['sslCipher']))
+        self.assertIn(row['sslGroup'].lower(), ('secp384r1', 'p-384'))
+
+    @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL CLI is unavailable')
+    def test_listeners_reject_incompatible_settings(self):
+        self.start_router()
+        legacy_cipher = 'ECDHE-RSA-AES128-GCM-SHA256'
+        other_legacy_cipher = 'ECDHE-RSA-AES256-GCM-SHA384'
+        other_tls13_cipher = 'TLS_AES_256_GCM_SHA384'
+
+        def check_handshakes(cases):
+            for port in (self.amqp_port, self.tcp_port):
+                for args, cipher in cases:
+                    with self.subTest(port=port, args=args, cipher=cipher):
+                        result = run(['openssl', 's_client', '-connect', f'127.0.0.1:{port}',
+                                      '-CAfile', CA_CERT, '-verify_return_error', '-brief', *args],
+                                     input=b'', capture_output=True, timeout=TIMEOUT, check=False)
+                        if cipher is None:
+                            self.assertNotEqual(0, result.returncode, result.stderr)
+                            self.assertIn(b'alert', result.stderr)
+                        else:
+                            self.assertEqual(0, result.returncode, result.stderr)
+                            self.assertIn(f'Ciphersuite: {cipher}'.encode(), result.stderr)
+
+        check_handshakes([(['-tls1_2'], None)])
+        self.router.management.update({'protocols': 'TLSv1.2 TLSv1.3', 'ciphers': legacy_cipher},
+                                      type=SSL_PROFILE_TYPE, name='algorithms')
+        check_handshakes([([], self.cipher), (['-tls1_2'], legacy_cipher),
+                          (['-groups', 'secp384r1'], None), (['-sigalgs', 'rsa_pss_rsae_sha384'], None),
+                          (['-ciphersuites', other_tls13_cipher], None),
+                          (['-tls1_2', '-cipher', other_legacy_cipher], None)])
+        self.router.management.update({'tls13CipherSuites': ''}, type=SSL_PROFILE_TYPE, name='algorithms')
+        check_handshakes([(['-ciphersuites', other_tls13_cipher], other_tls13_cipher),
+                          (['-tls1_2', '-cipher', other_legacy_cipher], None)])
+
+    @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL CLI is unavailable')
+    def test_listener_protocol_bounds_update(self):
+        with open('openssl.cnf', 'w') as config:
+            config.write('openssl_conf = init\n[init]\nssl_conf = settings\n[settings]\n'
+                         'system_default = defaults\n[defaults]\nMinProtocol = TLSv1.3\n')
+        with patch.dict(os.environ, {'OPENSSL_CONF': os.path.abspath('openssl.cnf')}):
+            self.start_router()
+
+        def update(**attributes):
+            self.router.management.update(attributes, type=SSL_PROFILE_TYPE, name='algorithms')
+
+        def check_versions(tls12, tls13):
+            for port in (self.amqp_port, self.tcp_port):
+                for version, allowed in (('1.2', tls12), ('1.3', tls13)):
+                    with self.subTest(port=port, version=version, allowed=allowed):
+                        result = run(['openssl', 's_client', '-brief', '-verify_return_error', '-CAfile', CA_CERT,
+                                      '-connect', f'127.0.0.1:{port}', '-tls' + version.replace('.', '_')],
+                                     input='', capture_output=True, text=True, timeout=TIMEOUT, check=False)
+                        if allowed:
+                            self.assertEqual(0, result.returncode, result.stderr)
+                            self.assertIn(f'Protocol version: TLSv{version}', result.stderr)
+                        else:
+                            self.assertNotEqual(0, result.returncode, result.stderr)
+                            self.assertIn('alert', result.stderr)
+
+        with self.assertRaisesRegex(ManagementError, 'cannot combine protocols'):
+            update(maxProtocol='TLSv1.2')
+        update(protocols='')
+        check_versions(False, True)
+        with self.assertRaisesRegex(ManagementError, 'Invalid TLS protocol bounds'):
+            update(maxProtocol='TLSv1.2')
+        self.assertFalse(self.router.management.read(type=SSL_PROFILE_TYPE, name='algorithms').attributes.get('maxProtocol'))
+        check_versions(False, True)
+        update(minProtocol='TLSv1.2', maxProtocol='TLSv1.2')
+        check_versions(True, False)
+        update(maxProtocol='')
+        check_versions(True, True)
+        update(minProtocol='')
+        check_versions(False, True)
+
+    def test_tcp_reports_both_hops(self):
+        self.start_router()
+        client_ctx = ssl.create_default_context(cafile=CA_CERT)
+        server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_ctx.load_cert_chain(SERVER_CERTIFICATE, SERVER_PRIVATE_KEY_NO_PASS)
+        with socket.create_server(('127.0.0.1', self.backend_port)) as server:
+            server.settimeout(TIMEOUT)
+            with socket.create_connection(('127.0.0.1', self.tcp_port), TIMEOUT) as client_sock:
+                with client_ctx.wrap_socket(client_sock, server_hostname='localhost') as client:
+                    client.sendall(b'x')
+                    backend_sock, _ = server.accept()
+                    with backend_sock:
+                        backend_sock.settimeout(TIMEOUT)
+                        with server_ctx.wrap_socket(backend_sock, server_side=True) as backend:
+                            self.assertEqual(b'x', backend.recv(1))
+                            backend.sendall(b'y')
+                            self.assertEqual(b'y', client.recv(1))
+                            rows = {(c['dir'], c['sslProto'], c['sslCipher'], c['sslGroup'].lower())
+                                    for c in self.connections('tcp')}
+                            self.assertEqual({(d, 'TLSv1.3', self.cipher, 'x25519') for d in ('in', 'out')}, rows)
+                            stat = run(['skstat', '-b', self.router.addresses[0], '-c'],
+                                       capture_output=True, text=True, timeout=TIMEOUT, check=True)
+                            self.assertEqual(2, stat.stdout.lower().count(f'tlsv1.3({self.cipher.lower()},x25519)'))
 
 
 def protocol_name(proto):

@@ -17,7 +17,7 @@
 # under the License.
 #
 
-FROM registry.access.redhat.com/ubi9/ubi-minimal:latest as builder
+FROM registry.access.redhat.com/ubi10/ubi-minimal:latest as builder
 
 # upgrade first to avoid fixable vulnerabilities
 # do this in builder as well as in buildee, so builder does not have different pkg versions from buildee image
@@ -48,6 +48,7 @@ ARG VERSION=0.0.0
 ENV VERSION=$VERSION
 ARG TARGETARCH
 ENV PLATFORM=$TARGETARCH
+ARG ENABLE_PROFILE_GUIDED_OPTIMIZATION=ON
 RUN .github/scripts/compile.sh
 RUN mkdir -p /image && if [ "$PLATFORM" = "amd64" ]; then tar zxpf /qpid-proton-image.tar.gz -C /image && tar zxpf /skupper-router-image.tar.gz -C /image && tar zxpf /libwebsockets-image.tar.gz -C /image && tar zxpf /libunwind-image.tar.gz -C /image; fi
 RUN if [ "$PLATFORM" = "arm64" ]; then tar zxpf /qpid-proton-image.tar.gz -C /image && tar zxpf /skupper-router-image.tar.gz -C /image && tar zxpf /libwebsockets-image.tar.gz -C /image; fi
@@ -56,7 +57,7 @@ RUN if [ "$PLATFORM" = "ppc64le" ]; then tar zxpf /qpid-proton-image.tar.gz -C /
 
 RUN mkdir /image/licenses && cp ./LICENSE /image/licenses
 
-FROM registry.access.redhat.com/ubi9/ubi:latest AS packager
+FROM registry.access.redhat.com/ubi10/ubi:latest AS packager
 
 RUN dnf -y --setopt=install_weak_deps=0 --nodocs \
     --installroot /output install \

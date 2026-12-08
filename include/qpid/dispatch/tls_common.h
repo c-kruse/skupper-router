@@ -51,7 +51,12 @@ typedef enum {
 // sslProfile configuration record
 struct qd_ssl2_profile_t {
     char *ciphers;
+    char *tls13_cipher_suites;
     char *protocols;
+    char *min_protocol;
+    char *max_protocol;
+    char *groups;
+    char *signature_algorithms;
     char *trusted_certificate_db;
     char *certificate_file;
     char *private_key_file;
@@ -186,6 +191,9 @@ char *qd_tls_session_get_protocol_version(const qd_tls_session_t *session);
  */
 char *qd_tls_session_get_protocol_ciphers(const qd_tls_session_t *session);
 
+/** Borrow the negotiated group name from the session, or return NULL if unavailable. */
+const char *qd_tls_session_get_group(const qd_tls_session_t *session);
+
 /**
  * Get the Security Strength Factor (SSF) of the Cipher in use by the session
  *
@@ -228,4 +236,3 @@ void qd_tls_initialize(void);
 void qd_tls_finalize(void);
 
 #endif
-

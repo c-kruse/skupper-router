@@ -401,6 +401,14 @@ class SslProfileEntity(EntityAdapter):
     def _delete(self):
         self._qd.qd_tls_delete_ssl_profile(self._dispatch, self._implementations[0].key)
 
+    def update(self, request):
+        old_attributes = dict(self.attributes)
+        try:
+            return super().update(request)
+        except Exception:
+            self.__dict__['attributes'] = old_attributes
+            raise
+
     def _update(self):
         tmp = self._qd.qd_tls_update_ssl_profile(self._dispatch, self, self._implementations[0].key)
         if tmp is None:

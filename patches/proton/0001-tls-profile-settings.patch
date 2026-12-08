@@ -1,0 +1,451 @@
+diff --git a/c/include/proton/ssl.h b/c/include/proton/ssl.h
+index 20b44f1..d8d650e 100644
+--- a/c/include/proton/ssl.h
++++ b/c/include/proton/ssl.h
+@@ -252,6 +252,10 @@ PN_EXTERN int pn_ssl_domain_set_peer_authentication(pn_ssl_domain_t *domain,
+  */
+ PN_EXTERN int pn_ssl_domain_set_protocols(pn_ssl_domain_t *domain, const char *protocols);
+ 
++/** Set the context's TLS version range. NULL or empty leaves that bound unchanged.
++ * Use version names such as TLSv1.2 or TLSv1.3. Returns 0 on success. */
++PN_EXTERN int pn_ssl_domain_set_protocol_bounds(pn_ssl_domain_t *domain, const char *min, const char *max);
++
+ /**
+  * Configure the list of permitted ciphers
+  *
+@@ -264,6 +268,15 @@ PN_EXTERN int pn_ssl_domain_set_protocols(pn_ssl_domain_t *domain, const char *p
+  */
+ PN_EXTERN int pn_ssl_domain_set_ciphers(pn_ssl_domain_t *domain, const char *ciphers);
+ 
++/** Set the OpenSSL TLS 1.3 ciphersuite list (colon-separated). Returns 0 on success. */
++PN_EXTERN int pn_ssl_domain_set_ciphersuites(pn_ssl_domain_t *domain, const char *ciphersuites);
++
++/** Set the OpenSSL group list (colon-separated). Returns 0 on success. */
++PN_EXTERN int pn_ssl_domain_set_groups(pn_ssl_domain_t *domain, const char *groups);
++
++/** Set the OpenSSL signature algorithm list (colon-separated). Returns 0 on success. */
++PN_EXTERN int pn_ssl_domain_set_sigalgs(pn_ssl_domain_t *domain, const char *sigalgs);
++
+ /**
+  * **Deprecated** - Use ::pn_transport_require_encryption()
+  *
+@@ -333,6 +346,9 @@ PN_EXTERN int pn_ssl_init(pn_ssl_t *ssl,
+  */
+ PN_EXTERN bool pn_ssl_get_cipher_name(pn_ssl_t *ssl, char *buffer, size_t size);
+ 
++/** Borrow the negotiated group name from the SSL session, or NULL if unavailable. */
++PN_EXTERN const char *pn_ssl_get_group_name(pn_ssl_t *ssl);
++
+ /**
+  * Get the SSF (security strength factor) of the Cipher that is currently in use.
+  *
+diff --git a/c/include/proton/tls.h b/c/include/proton/tls.h
+index f5e70ef..f6ec077 100644
+--- a/c/include/proton/tls.h
++++ b/c/include/proton/tls.h
+@@ -245,6 +245,21 @@ PN_TLS_EXTERN int pn_tls_config_set_peer_authentication(pn_tls_config_t *domain,
+  */
+ PN_TLS_EXTERN int pn_tls_config_set_impl_ciphers(pn_tls_config_t *domain, const char *ciphers);
+ 
++/** Set the OpenSSL TLS 1.3 ciphersuite list (colon-separated). Returns 0 on success. */
++PN_TLS_EXTERN int pn_tls_config_set_impl_ciphersuites(pn_tls_config_t *domain, const char *ciphersuites);
++
++/** Restrict permitted TLS protocol versions as in pn_ssl_domain_set_protocols(). */
++PN_TLS_EXTERN int pn_tls_config_set_protocols(pn_tls_config_t *domain, const char *protocols);
++
++/** Set the context's TLS version range as in pn_ssl_domain_set_protocol_bounds(). */
++PN_TLS_EXTERN int pn_tls_config_set_protocol_bounds(pn_tls_config_t *domain, const char *min, const char *max);
++
++/** Set the OpenSSL group list (colon-separated). Returns 0 on success. */
++PN_TLS_EXTERN int pn_tls_config_set_impl_groups(pn_tls_config_t *domain, const char *groups);
++
++/** Set the OpenSSL signature algorithm list (colon-separated). Returns 0 on success. */
++PN_TLS_EXTERN int pn_tls_config_set_impl_sigalgs(pn_tls_config_t *domain, const char *sigalgs);
++
+ /**
+  * Create a new TLS session object derived from a domain.
+  *
+@@ -283,6 +298,9 @@ PN_TLS_EXTERN void pn_tls_free(pn_tls_t *tls);
+  */
+ PN_TLS_EXTERN bool pn_tls_get_cipher(pn_tls_t *tls, const char **cipher, size_t *size);
+ 
++/** Borrow the negotiated group name from the TLS session, or NULL if unavailable. */
++PN_TLS_EXTERN const char *pn_tls_get_group_name(pn_tls_t *tls);
++
+ /**
+  * Get the SSF (security strength factor) of the Cipher that is currently in use.
+  *
+diff --git a/c/src/ssl/openssl-settings.h b/c/src/ssl/openssl-settings.h
+new file mode 100644
+index 0000000..230074c
+--- /dev/null
++++ b/c/src/ssl/openssl-settings.h
+@@ -0,0 +1,115 @@
++/*
++ * Licensed to the Apache Software Foundation (ASF) under one
++ * or more contributor license agreements.  See the NOTICE file
++ * distributed with this work for additional information
++ * regarding copyright ownership.  The ASF licenses this file
++ * to you under the Apache License, Version 2.0 (the
++ * "License"); you may not use this file except in compliance
++ * with the License.  You may obtain a copy of the License at
++ *
++ *   http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing,
++ * software distributed under the License is distributed on an
++ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
++ * KIND, either express or implied.  See the License for the
++ * specific language governing permissions and limitations
++ * under the License.
++ */
++
++#ifndef PROTON_OPENSSL_SETTINGS_H
++#define PROTON_OPENSSL_SETTINGS_H
++
++#include <openssl/ssl.h>
++#include <proton/error.h>
++#include <string.h>
++
++static inline int pni_ssl_protocol_version(const char *name)
++{
++  if (!name || !*name) return 0;
++  if (!strcmp(name, "TLSv1")) return TLS1_VERSION;
++  if (!strcmp(name, "TLSv1.1")) return TLS1_1_VERSION;
++  if (!strcmp(name, "TLSv1.2")) return TLS1_2_VERSION;
++#ifdef TLS1_3_VERSION
++  if (!strcmp(name, "TLSv1.3")) return TLS1_3_VERSION;
++#endif
++  return -1;
++}
++
++static inline int pni_ssl_set_protocol_bounds(SSL_CTX *ctx, const char *min, const char *max)
++{
++  int lo = pni_ssl_protocol_version(min), hi = pni_ssl_protocol_version(max);
++  if (lo < 0 || hi < 0) return PN_ARG_ERR;
++
++  int ctx_min = SSL_CTX_get_min_proto_version(ctx);
++  int ctx_max = SSL_CTX_get_max_proto_version(ctx);
++  if (!lo) lo = ctx_min;
++  if (!hi) hi = ctx_max;
++  if (hi && lo > hi) return PN_ARG_ERR;
++
++  if ((lo != ctx_min && !SSL_CTX_set_min_proto_version(ctx, lo)) ||
++      (hi != ctx_max && !SSL_CTX_set_max_proto_version(ctx, hi))) return PN_ARG_ERR;
++  return 0;
++}
++
++static inline int pni_ssl_set_protocols(SSL_CTX *ctx, const char *protocols)
++{
++  static const struct {
++    const char *name;
++    unsigned long option;
++  } versions[] = {
++    {"TLSv1", SSL_OP_NO_TLSv1},
++    {"TLSv1.1", SSL_OP_NO_TLSv1_1},
++    {"TLSv1.2", SSL_OP_NO_TLSv1_2},
++#ifdef SSL_OP_NO_TLSv1_3
++    {"TLSv1.3", SSL_OP_NO_TLSv1_3},
++#endif
++  };
++  static const char seps[] = " ,;";
++  unsigned long all = 0, allowed = 0;
++  for (size_t i = 0; i < sizeof(versions) / sizeof(*versions); ++i)
++    all |= versions[i].option;
++
++  const char *p = protocols + strspn(protocols, seps);
++  while (*p) {
++    size_t len = strcspn(p, seps);
++    size_t i = 0;
++    for (; i < sizeof(versions) / sizeof(*versions); ++i) {
++      if (len == strlen(versions[i].name) && !strncmp(p, versions[i].name, len)) {
++        allowed |= versions[i].option;
++        break;
++      }
++    }
++    if (i == sizeof(versions) / sizeof(*versions)) return PN_ARG_ERR;
++    p += len;
++    p += strspn(p, seps);
++  }
++  if (!allowed) return PN_ARG_ERR;
++  SSL_CTX_clear_options(ctx, all);
++  SSL_CTX_set_options(ctx, all & ~allowed);
++  return 0;
++}
++
++static inline int pni_ssl_set_ciphersuites(SSL_CTX *ctx, const char *ciphersuites)
++{
++#ifdef TLS1_3_VERSION
++  return SSL_CTX_set_ciphersuites(ctx, ciphersuites) ? 0 : PN_ARG_ERR;
++#else
++  return PN_ERR;
++#endif
++}
++
++static inline const char *pni_ssl_get_group(SSL *ssl)
++{
++  if (!ssl || !SSL_is_init_finished(ssl)) return NULL;
++#if OPENSSL_VERSION_NUMBER >= 0x30200000L
++  return SSL_get0_group_name(ssl);
++#elif OPENSSL_VERSION_NUMBER >= 0x30000000L
++  int group = SSL_get_negotiated_group(ssl);
++  return group ? SSL_group_to_name(ssl, group) : NULL;
++#else
++  return NULL;
++#endif
++}
++
++#endif
+diff --git a/c/src/ssl/openssl.c b/c/src/ssl/openssl.c
+index e2fef6f..fd69d8b 100644
+--- a/c/src/ssl/openssl.c
++++ b/c/src/ssl/openssl.c
+@@ -45,6 +45,8 @@
+ #include <openssl/err.h>
+ #include <openssl/x509v3.h>
+ 
++#include "openssl-settings.h"
++
+ // Peer name verification is delegated to X509_VERIFY_PARAM_set1_host()/SSL_set_hostflags(),
+ // the latter of which needs 1.1.0.
+ #if (OPENSSL_VERSION_NUMBER < 0x10100000L)
+@@ -716,64 +718,29 @@ int pn_ssl_domain_set_ciphers(pn_ssl_domain_t *domain, const char *ciphers)
+   return 0;
+ }
+ 
+-int pn_ssl_domain_set_protocols(pn_ssl_domain_t *domain, const char *protocols)
++int pn_ssl_domain_set_ciphersuites(pn_ssl_domain_t *domain, const char *ciphersuites)
+ {
+-  static const struct {
+-    const char *name;
+-    const long option;
+-  } protocol_options[] =
+-  {
+-    {"TLSv1",   SSL_OP_NO_TLSv1},
+-    {"TLSv1.1", SSL_OP_NO_TLSv1_1},
+-    {"TLSv1.2", SSL_OP_NO_TLSv1_2},
+-#ifdef SSL_OP_NO_TLSv1_3
+-    {"TLSv1.3", SSL_OP_NO_TLSv1_3},
+-#endif
+-  };
+-  static const char seps[]    = " ,;";
+-  static const long all_prots =
+-    SSL_OP_NO_TLSv1
+-    | SSL_OP_NO_TLSv1_1
+-    | SSL_OP_NO_TLSv1_2
+-#ifdef SSL_OP_NO_TLSv1_3
+-    | SSL_OP_NO_TLSv1_3
+-#endif
+-    ;
+-
+-  // Start with all protocols turned off
+-  long options = all_prots;
+-
+-  // For each separate token in protocols
+-  const char *token = protocols;
+-  while (*token!=0) {
+-    // Find next separator
+-    size_t tsize = strcspn(token, seps);
+-    while (tsize==0 && *token!=0) {
+-      ++token;
+-      tsize = strcspn(token, seps);
+-    }
+-    if (tsize==0) break; // No more tokens
++  return pni_ssl_set_ciphersuites(domain->ctx, ciphersuites);
++}
+ 
+-    // Linear search the possibilities for the option to set
+-    for (size_t i = 0; i<sizeof(protocol_options)/sizeof(*protocol_options); ++i) {
+-      if (strncmp(token, protocol_options[i].name, tsize)==0) {
+-        options &= ~protocol_options[i].option;
+-        goto found;
+-      }
+-    }
+-    // Didn't find any match - error
+-    return PN_ARG_ERR;
++int pn_ssl_domain_set_protocols(pn_ssl_domain_t *domain, const char *protocols)
++{
++  return pni_ssl_set_protocols(domain->ctx, protocols);
++}
+ 
+-found:
+-    token += tsize;
+-  }
++int pn_ssl_domain_set_protocol_bounds(pn_ssl_domain_t *domain, const char *min, const char *max)
++{
++  return pni_ssl_set_protocol_bounds(domain->ctx, min, max);
++}
+ 
+-  // Check if we found anything
+-  if (options==all_prots) return PN_ARG_ERR;
++int pn_ssl_domain_set_groups(pn_ssl_domain_t *domain, const char *groups)
++{
++  return SSL_CTX_set1_groups_list(domain->ctx, groups) ? 0 : PN_ARG_ERR;
++}
+ 
+-  SSL_CTX_clear_options(domain->ctx, all_prots);
+-  SSL_CTX_set_options(domain->ctx, options);
+-  return 0;
++int pn_ssl_domain_set_sigalgs(pn_ssl_domain_t *domain, const char *sigalgs)
++{
++  return SSL_CTX_set1_sigalgs_list(domain->ctx, sigalgs) ? 0 : PN_ARG_ERR;
+ }
+ 
+ int pn_ssl_domain_set_trusted_ca_db(pn_ssl_domain_t *domain,
+@@ -999,6 +966,12 @@ bool pn_ssl_get_cipher_name(pn_ssl_t *ssl0, char *buffer, size_t size )
+   return false;
+ }
+ 
++const char *pn_ssl_get_group_name(pn_ssl_t *ssl0)
++{
++  pni_ssl_t *ssl = get_ssl_internal(ssl0);
++  return pni_ssl_get_group(ssl ? ssl->ssl : NULL);
++}
++
+ bool pn_ssl_get_protocol_name(pn_ssl_t *ssl0, char *buffer, size_t size )
+ {
+   const SSL_CIPHER *c;
+@@ -1006,7 +979,7 @@ bool pn_ssl_get_protocol_name(pn_ssl_t *ssl0, char *buffer, size_t size )
+   pni_ssl_t *ssl = get_ssl_internal(ssl0);
+   if (buffer && size) *buffer = '\0';
+   if (ssl->ssl && (c = SSL_get_current_cipher( ssl->ssl ))) {
+-    const char *v = SSL_CIPHER_get_version(c);
++    const char *v = SSL_get_version(ssl->ssl);
+     if (buffer && v) {
+       snprintf( buffer, size, "%s", v );
+       return true;
+diff --git a/c/src/ssl/schannel.cpp b/c/src/ssl/schannel.cpp
+index 71838c0..08209bb 100644
+--- a/c/src/ssl/schannel.cpp
++++ b/c/src/ssl/schannel.cpp
+@@ -645,6 +645,31 @@ int pn_ssl_domain_set_protocols(pn_ssl_domain_t *domain, const char *protocols)
+   return PN_ERR;
+ }
+ 
++int pn_ssl_domain_set_protocol_bounds(pn_ssl_domain_t *domain, const char *min, const char *max)
++{
++  return PN_ERR;
++}
++
++int pn_ssl_domain_set_ciphersuites(pn_ssl_domain_t *domain, const char *ciphersuites)
++{
++  return PN_ERR;
++}
++
++int pn_ssl_domain_set_groups(pn_ssl_domain_t *domain, const char *groups)
++{
++  return PN_ERR;
++}
++
++int pn_ssl_domain_set_sigalgs(pn_ssl_domain_t *domain, const char *sigalgs)
++{
++  return PN_ERR;
++}
++
++const char *pn_ssl_get_group_name(pn_ssl_t *ssl)
++{
++  return NULL;
++}
++
+ const pn_io_layer_t ssl_layer = {
+     process_input_ssl,
+     process_output_ssl,
+diff --git a/c/src/ssl/ssl_stub.c b/c/src/ssl/ssl_stub.c
+index 84a23cc..fab6cf9 100644
+--- a/c/src/ssl/ssl_stub.c
++++ b/c/src/ssl/ssl_stub.c
+@@ -130,6 +130,31 @@ int pn_ssl_domain_set_protocols(pn_ssl_domain_t* domain, const char* protocols)
+   return -1;
+ }
+ 
++int pn_ssl_domain_set_protocol_bounds(pn_ssl_domain_t *domain, const char *min, const char *max)
++{
++  return PN_ERR;
++}
++
++int pn_ssl_domain_set_ciphersuites(pn_ssl_domain_t *domain, const char *ciphersuites)
++{
++  return -1;
++}
++
++int pn_ssl_domain_set_groups(pn_ssl_domain_t *domain, const char *groups)
++{
++  return -1;
++}
++
++int pn_ssl_domain_set_sigalgs(pn_ssl_domain_t *domain, const char *sigalgs)
++{
++  return -1;
++}
++
++const char *pn_ssl_get_group_name(pn_ssl_t *ssl)
++{
++  return NULL;
++}
++
+ bool pn_ssl_allow_unsecured(pn_ssl_t *ssl)
+ {
+   return true;
+diff --git a/c/src/tls/openssl.c b/c/src/tls/openssl.c
+index f26a5f3..f25e6b8 100644
+--- a/c/src/tls/openssl.c
++++ b/c/src/tls/openssl.c
+@@ -49,6 +49,8 @@
+ #include <openssl/err.h>
+ #include <openssl/x509v3.h>
+ 
++#include "ssl/openssl-settings.h"
++
+ // Peer name verification is delegated to X509_VERIFY_PARAM_set1_host()/SSL_set_hostflags(),
+ // the latter of which needs 1.1.0.  The oldest platform we support (RHEL 8) carries 1.1.1.
+ #if (OPENSSL_VERSION_NUMBER < 0x10100000L)
+@@ -883,6 +885,31 @@ int pn_tls_config_set_impl_ciphers(pn_tls_config_t *domain, const char *ciphers)
+   return 0;
+ }
+ 
++int pn_tls_config_set_impl_ciphersuites(pn_tls_config_t *domain, const char *ciphersuites)
++{
++  return pni_ssl_set_ciphersuites(domain->ctx, ciphersuites);
++}
++
++int pn_tls_config_set_protocols(pn_tls_config_t *domain, const char *protocols)
++{
++  return pni_ssl_set_protocols(domain->ctx, protocols);
++}
++
++int pn_tls_config_set_protocol_bounds(pn_tls_config_t *domain, const char *min, const char *max)
++{
++  return pni_ssl_set_protocol_bounds(domain->ctx, min, max);
++}
++
++int pn_tls_config_set_impl_groups(pn_tls_config_t *domain, const char *groups)
++{
++  return SSL_CTX_set1_groups_list(domain->ctx, groups) ? 0 : PN_ARG_ERR;
++}
++
++int pn_tls_config_set_impl_sigalgs(pn_tls_config_t *domain, const char *sigalgs)
++{
++  return SSL_CTX_set1_sigalgs_list(domain->ctx, sigalgs) ? 0 : PN_ARG_ERR;
++}
++
+ int pn_tls_config_set_trusted_certs(pn_tls_config_t *domain,
+                                     const char *certificate_db)
+ {
+@@ -1105,11 +1132,16 @@ bool pn_tls_get_cipher(pn_tls_t *ssl, const char **cipher, size_t *size )
+   return false;
+ }
+ 
++const char *pn_tls_get_group_name(pn_tls_t *tls)
++{
++  return pni_ssl_get_group(tls ? tls->ssl : NULL);
++}
++
+ bool pn_tls_get_protocol_version(pn_tls_t *ssl, const char **version, size_t *size )
+ {
+   const SSL_CIPHER *c;
+   if (ssl->ssl && (c = SSL_get_current_cipher( ssl->ssl ))) {
+-    const char *v = SSL_CIPHER_get_version(c);
++    const char *v = SSL_get_version(ssl->ssl);
+     if (v) {
+       *size = strlen(v);
+       *version = v;

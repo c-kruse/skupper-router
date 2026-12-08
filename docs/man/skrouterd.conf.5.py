@@ -133,6 +133,25 @@ listener {
     saslMechanisms: ANONYMOUS
 }
 ----
+
+For AMQP and TCP, 'ciphers' is the OpenSSL cipher expression for TLS 1.2 and earlier,
+and 'tls13CipherSuites' is the colon-separated suite list for TLS 1.3. For example:
+
+----
+sslProfile {
+    name: cipher-policy
+    minProtocol: TLSv1.2
+    maxProtocol: TLSv1.3
+    ciphers: ECDHE-RSA-AES128-GCM-SHA256
+    tls13CipherSuites: TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256
+}
+----
+
+The two cipher settings are independent. An omitted or empty value leaves the defaults in effect for that TLS version.
+The protocol bounds are inclusive. An explicit value replaces the corresponding OpenSSL default; omit or clear it to
+inherit that default. Other OpenSSL policy still applies. The deprecated 'protocols' allowlist still works on its own;
+remove it before using either bound.
+In a management update, set 'protocols' to an empty string when switching to bounds.
 """)
 
         with self.section("Configuration Sections"):

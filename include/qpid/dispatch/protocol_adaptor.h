@@ -927,6 +927,7 @@ qdr_connection_info_t *qdr_connection_info(bool             is_encrypted,
                                            const char      *host,
                                            const char      *ssl_proto,
                                            const char      *ssl_cipher,
+                                           const char      *ssl_group,
                                            const char      *user,
                                            const char      *container,
                                            pn_data_t       *connection_properties,
@@ -939,7 +940,8 @@ qdr_connection_info_t *qdr_connection_info(bool             is_encrypted,
 
 void qdr_connection_info_set_group(qdr_connection_info_t *info, const char *correlator, uint64_t ordinal);
 void qdr_connection_info_set_local_socket(qdr_connection_info_t *info, const char *host_port);
-void qdr_connection_info_set_tls(qdr_connection_info_t *info, bool enabled, char *version, char *ciphers, int ssf);
+void qdr_connection_info_set_tls(qdr_connection_info_t *info, char *version, char *ciphers, const char *group,
+                                 uint64_t ordinal, int ssf);
 
 void qd_adaptor_listener_init(void);
 void qd_adaptor_listener_finalize(void);

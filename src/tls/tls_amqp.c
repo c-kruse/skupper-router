@@ -324,22 +324,49 @@ pn_ssl_domain_t *tls_private_allocate_amqp_config(const char *ssl_profile_name, 
             }
         }
 
-        if (profile->protocols) {
+        if (profile->protocols && *profile->protocols) {
             if (pn_ssl_domain_set_protocols(domain, profile->protocols)) {
                 qd_error(QD_ERROR_CONFIG,
-                         "Failed to configure TLS Protocols '%s' for sslProfile '%s')",
+                         "Failed to configure TLS Protocols '%s' for sslProfile '%s'",
                          profile->protocols, ssl_profile_name);
                 break;
             }
         }
 
-        if (profile->ciphers) {
+        if (((profile->min_protocol && *profile->min_protocol) || (profile->max_protocol && *profile->max_protocol)) &&
+            pn_ssl_domain_set_protocol_bounds(domain, profile->min_protocol, profile->max_protocol)) {
+            qd_error(QD_ERROR_CONFIG, "Invalid TLS protocol bounds (including inherited bounds) for sslProfile '%s'",
+                     ssl_profile_name);
+            break;
+        }
+
+        if (profile->ciphers && *profile->ciphers) {
             if (pn_ssl_domain_set_ciphers(domain, profile->ciphers)) {
                 qd_error(QD_ERROR_CONFIG,
                          "Failed to configure TLS Ciphers '%s' for sslProfile '%s'. Use openssl ciphers -v <ciphers> to validate",
                          profile->ciphers, ssl_profile_name);
                 break;
             }
+        }
+
+        if (profile->tls13_cipher_suites && *profile->tls13_cipher_suites &&
+            pn_ssl_domain_set_ciphersuites(domain, profile->tls13_cipher_suites)) {
+            qd_error(QD_ERROR_CONFIG, "Failed to configure TLS 1.3 cipher suites '%s' for sslProfile '%s'",
+                     profile->tls13_cipher_suites, ssl_profile_name);
+            break;
+        }
+
+        if (profile->groups && *profile->groups && pn_ssl_domain_set_groups(domain, profile->groups)) {
+            qd_error(QD_ERROR_CONFIG, "Failed to configure TLS groups '%s' for sslProfile '%s'",
+                     profile->groups, ssl_profile_name);
+            break;
+        }
+
+        if (profile->signature_algorithms && *profile->signature_algorithms &&
+            pn_ssl_domain_set_sigalgs(domain, profile->signature_algorithms)) {
+            qd_error(QD_ERROR_CONFIG, "Failed to configure TLS signatureAlgorithms '%s' for sslProfile '%s'",
+                     profile->signature_algorithms, ssl_profile_name);
+            break;
         }
 
         return domain;
@@ -353,4 +380,3 @@ pn_ssl_domain_t *tls_private_allocate_amqp_config(const char *ssl_profile_name, 
     }
     return 0;
 }
-

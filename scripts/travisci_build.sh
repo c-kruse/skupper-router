@@ -65,6 +65,7 @@ echo '==='
 
 git clone --depth=1 --branch="$PROTON_VERSION" https://github.com/apache/qpid-proton.git
 echo "Current proton commit: $(git --git-dir=qpid-proton rev-parse HEAD) (${PROTON_VERSION})"
+git -C qpid-proton apply ../patches/proton/0001-tls-profile-settings.patch
 
 mkdir qpid-proton/build
 pushd qpid-proton/build
